@@ -1,0 +1,15 @@
+Analyze the uploaded document strictly for empirical data extraction of Data Reconstruction Attacks. Populate the Markdown table below to capture the offensive capabilities of the proposed attack.
+
+**Strict Extraction Rules:**
+1. **SOTA-Only Extraction:** Only extract metrics for the novel, primary attack mechanism proposed by the authors. Do NOT extract metrics for baseline, historical, or comparative attacks (e.g., DLG, InvG, iDLG).
+2. **Row Isolation:** Create a separate row for every evaluated Batch Size variation of the proposed attack.
+3. **High-Dimensional Filtering:** Ignore baseline toy datasets (like standard 32x32 CIFAR-10 or MNIST). Only extract metrics for high-dimensional datasets.
+4. **Missing Metrics:** If an exact metric value is not explicitly stated, type 'Not Reported'. Do not estimate.
+5. **Modality Split:** Put PSNR, SSIM, MSE, or STOI in the "Visual/Audio Metrics" column. Put ROUGE, BLEU, or Token Accuracy in the "Text Metrics" column. Put 'N/A' in the irrelevant column.
+
+**Output Format Requirement:**
+Use exactly this table structure:
+
+| Citation | Attack Name | Server Assumption | Auxiliary Data Used? | Modality | Target Dataset | Input Dimensions | Batch Size | Threshold Met? | Visual/Audio Metrics | Text Metrics | Execution Time |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [Author, Year] | [SOTA Name] | [Honest-but-curious / Malicious] | [Dataset Name / None] | [Image/Text/Audio] | [Dataset Name] | [e.g., 224x224x3] | [e.g., B=4] | [Yes/No] | [e.g., PSNR: XX / N/A] | [e.g., ROUGE: XX / N/A] | [Time / NR] |
