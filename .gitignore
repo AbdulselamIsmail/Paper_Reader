@@ -1,2 +1,7 @@
 .venv
 .vscode
+.env
+papers/*
+output/*
+__pycache__
+prompts/*

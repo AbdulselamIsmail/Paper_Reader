@@ -1,0 +1,7 @@
+google-genai
+pymupdf
+pydantic
+pandas
+openpyxl
+tabulate
+python-dotenv
