@@ -1,7 +1,40 @@
-.venv
-.vscode
+# --- Sensitive Data & Secrets ---
 .env
-papers/*
-output/*
-__pycache__
-prompts/*
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+
+# --- Papers & Scratch Files ---
+papers/
+scratch/
+*.pdf
+
+# --- Pipeline Outputs, Tables & Logs ---
+output/
+*.log
+*.jsonl
+*.xlsx
+*.xls
+
+# --- Python Virtual Environments & Caches ---
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- IDE & OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
