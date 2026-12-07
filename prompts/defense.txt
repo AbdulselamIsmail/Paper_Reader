@@ -2,13 +2,15 @@ Analyze the uploaded document strictly for empirical data extraction regarding p
 
 **Strict Extraction Rules:**
 1. **SOTA-Only Extraction:** Only extract metrics for the novel, primary defense mechanism proposed by the authors. Do NOT extract metrics for baseline defenses (e.g., standard DP-SGD or unmodified frameworks) used solely for comparison.
-2. **Row Isolation:** Create a separate row for every evaluated defense parameter variation (e.g., different noise multipliers, varying iteration counts).
+2. **Row Isolation:** Create a separate row for every evaluated defense parameter variation (e.g., different noise multipliers, varying batch sizes).
 3. **Baseline Consolidation:** Do NOT create standalone rows for purely baseline models (models with no defense applied). Extract the baseline accuracy and place it directly into the 'Baseline Accuracy' column of the corresponding defended model's row.
-4. **Handling Missing Data:** If an actively defended configuration is tested but the authors omit its resulting utility/accuracy or system overhead, log the missing metric explicitly as 'Not Reported'. Do not leave cells blank or estimate.
+4. **High-Dimensional Filtering:** Ignore baseline toy datasets across all modalities. For Vision, reject defenses evaluated only on 32x32 or smaller (e.g., CIFAR/MNIST); explicit high resolutions are required. For Text, reject single-word tasks; require ≥ 5 words. For Audio, require continuous speech datasets.
+5. **Handling Missing Data:** If an actively defended configuration is tested but the authors omit a metric, log it explicitly as 'Not Reported'. Do not leave cells blank or estimate.
+6. **Absolute Data Cleanliness:** Data cells must contain ONLY the final categorical or numerical value. Do NOT include explanatory text, verbatim quotes, or inline page numbers.
 
 **Output Format Requirement:**
 Use exactly this table structure:
 
-| Citation | Mechanism | Modality/Dataset | Model Architechture | Threat Evaluated | Baseline Accuracy | Defended Accuracy | Attacker Fidelity/Privacy Metric | System Overhead |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| [Author, Year] | [SOTA Defense Name] | [e.g., Vision / ImageNet] | [e.g., ResNet50] | [e.g., DLG / TAG] | [e.g., 79.8%] | [e.g., 80.5% / Not Reported] | [e.g., PSNR: 11.52 dB] | [e.g., +20% latency / Not Reported] |
+| Citation | Mechanism | Modality/Dataset | Input Dimensions | Batch Size | Model Architecture | Threat Evaluated | Baseline Accuracy | Defended Accuracy | Attacker Fidelity/Privacy Metric | System Overhead |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [Author, Year] | [SOTA Defense Name] | [e.g., Vision / ImageNet] | [e.g., 224x224x3] | [e.g., B=4] | [e.g., ResNet50] | [e.g., DLG / TAG] | [e.g., 79.8%] | [e.g., 80.5% / NR] | [e.g., PSNR: 11.52 dB] | [e.g., +20% latency / NR] |

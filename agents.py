@@ -3,27 +3,40 @@ import random
 import re
 import time
 from pathlib import Path
+from pydantic import ValidationError
 from google.genai import errors, types
 
-from config import CLASSIFIER_MODEL, EXTRACTOR_MODEL, VERIFIER_MODEL, MAX_RETRIES, PROMPT_DIR, get_client
+from config import CLASSIFIER_MODEL, EXTRACTOR_MODEL, VERIFIER_MODEL, MAX_RETRIES, PROMPT_DIR
 from schemas import ClassifyResult, VerifyResult, get_row_model, get_extraction_model
 from pdf_utils import programmatic_check
 
 
-def call_gemini(model: str, system: str, user: str, model_cls: type, max_tokens: int = 8000, max_api_retries: int = 5):
-    """Call Gemini model with structured output and automatic retry on transient server/rate errors."""
-    client = get_client()
+def call_gemini(client, model: str, system: str, user: str, model_cls: type, max_tokens: int = 8000, max_api_retries: int = 5, rate_limiter=None, api_key_id=None):
+    """Call Gemini model with structured output and automatic retry on transient server/rate/parse errors."""
+    current_max_tokens = max_tokens
     config = types.GenerateContentConfig(
         system_instruction=system,
         response_mime_type="application/json",
         response_schema=model_cls,
-        max_output_tokens=max_tokens,
+        max_output_tokens=current_max_tokens,
     )
 
     last_error = None
     for attempt in range(1, max_api_retries + 1):
+        # Proactive rate limiting & dynamic key selection from pool
+        active_key = api_key_id
+        if rate_limiter:
+            active_key = rate_limiter.acquire(model, preferred_key=api_key_id)
+
+        # Resolve active genai.Client (supports dict of clients or single client)
+        if isinstance(client, dict):
+            active_client = client.get(active_key) or next(iter(client.values()))
+        else:
+            active_client = client
+
         try:
-            response = client.models.generate_content(
+            config.max_output_tokens = current_max_tokens
+            response = active_client.models.generate_content(
                 model=model,
                 contents=user,
                 config=config,
@@ -38,6 +51,14 @@ def call_gemini(model: str, system: str, user: str, model_cls: type, max_tokens:
         except errors.APIError as e:
             last_error = e
             status_code = getattr(e, "code", None)
+            err_msg = str(e).lower()
+            if status_code == 429 and rate_limiter and active_key:
+                # Only mark daily exhausted if the API error explicitly mentions daily limits,
+                # NOT ordinary per-minute rate limits (which also contain "RESOURCE_EXHAUSTED" and "quota").
+                is_rpm = "per_minute" in err_msg or "per minute" in err_msg or "requests_per_minute" in err_msg
+                is_rpd = "per_day" in err_msg or "per day" in err_msg or "requests_per_day" in err_msg or "daily_requests" in err_msg
+                if is_rpd and not is_rpm:
+                    rate_limiter.mark_daily_exhausted(active_key, model)
             if status_code in (429, 500, 502, 503, 504) and attempt < max_api_retries:
                 wait_time = (2 ** attempt) + random.uniform(0.5, 2.0)
                 print(f"    [API {status_code}] Model '{model}' busy or rate limited. Retrying in {wait_time:.1f}s (attempt {attempt}/{max_api_retries})...")
@@ -46,10 +67,25 @@ def call_gemini(model: str, system: str, user: str, model_cls: type, max_tokens:
             raise
         except Exception as e:
             last_error = e
-            # Catch transient network glitches
-            if attempt < max_api_retries and ("connection" in str(e).lower() or "timeout" in str(e).lower()):
+            err_str = str(e).lower()
+            is_network = "connection" in err_str or "timeout" in err_str
+            is_parse_or_truncated = (
+                isinstance(e, (ValidationError, json.JSONDecodeError, ValueError))
+                or "json_invalid" in err_str
+                or "eof while parsing" in err_str
+                or "invalid json" in err_str
+            )
+            if attempt < max_api_retries and (is_network or is_parse_or_truncated):
                 wait_time = (2 ** attempt) + random.uniform(0.5, 2.0)
-                print(f"    [Network error] {e}. Retrying in {wait_time:.1f}s (attempt {attempt}/{max_api_retries})...")
+                if is_parse_or_truncated:
+                    # Bump tokens on truncation/parse error
+                    current_max_tokens = min(current_max_tokens * 2, 65536)
+                    print(
+                        f"    [JSON Parse/Truncation Error] Output incomplete or invalid JSON ({e}). "
+                        f"Bumping max_tokens to {current_max_tokens} and retrying in {wait_time:.1f}s (attempt {attempt}/{max_api_retries})..."
+                    )
+                else:
+                    print(f"    [Network error] {e}. Retrying in {wait_time:.1f}s (attempt {attempt}/{max_api_retries})...")
                 time.sleep(wait_time)
                 continue
             raise
@@ -60,7 +96,7 @@ def call_gemini(model: str, system: str, user: str, model_cls: type, max_tokens:
 call_tool = call_gemini
 
 
-def classify(text: str) -> ClassifyResult:
+def classify(client, text: str, rate_limiter=None, api_key_id=None) -> ClassifyResult:
     print(f"\n[Classifier] Calling {CLASSIFIER_MODEL}...")
     system = (
         "You classify security/ML papers for a systematic literature review. "
@@ -68,14 +104,14 @@ def classify(text: str) -> ClassifyResult:
         "'defense' = main contribution is a defense/detection/mitigation. "
         "'both' = it substantially contributes both (e.g. proposes an attack AND a defense)."
     )
-    res = call_gemini(CLASSIFIER_MODEL, system, f"Paper start:\n\n{text[:12000]}", ClassifyResult, 500)
+    res = call_gemini(client, CLASSIFIER_MODEL, system, f"Paper start:\n\n{text[:12000]}", ClassifyResult, 500, rate_limiter=rate_limiter, api_key_id=api_key_id)
     print(f"[Classifier Output]")
     print(f"  * Label: {res.label}")
     print(f"  * Justification: {res.justification}")
     return res
 
 
-def extract(text: str, label: str, feedback: str | None):
+def extract(client, text: str, label: str, feedback: str | None, rate_limiter=None, api_key_id=None):
     print(f"\n  [Extractor] Calling {EXTRACTOR_MODEL} for label '{label}'...")
     if feedback:
         print("  [Extractor] Prompting with feedback from previous attempt:")
@@ -87,6 +123,7 @@ def extract(text: str, label: str, feedback: str | None):
         + "\n\nOUTPUT RULES:\n"
         "- Return one row per method/configuration as specified above.\n"
         "- For EVERY field provide the extracted value AND a supporting quote, table reference, or text snippet from the paper.\n"
+        "- CRITICAL: Keep quotes concise (1-2 sentences or table cell reference only). Do NOT copy large paragraphs or entire sections.\n"
         "- If the paper does not state or report a field, set value to 'Not Reported' and quote to 'N/A' or the closest relevant mention.\n"
         "- Do not hallucinate or invent numbers."
     )
@@ -94,7 +131,7 @@ def extract(text: str, label: str, feedback: str | None):
     if feedback:
         user += f"\n\nYOUR PREVIOUS ATTEMPT WAS REJECTED. Fix every issue below:\n{feedback}"
     ExtModel = get_extraction_model(label)
-    res = call_gemini(EXTRACTOR_MODEL, system, user, ExtModel, 12000)
+    res = call_gemini(client, EXTRACTOR_MODEL, system, user, ExtModel, 24000, rate_limiter=rate_limiter, api_key_id=api_key_id)
     print(f"\n  [Extractor Output] Extracted {len(res.rows)} row(s):")
     for idx, row in enumerate(res.rows, 1):
         print(f"    +-- Row {idx}")
@@ -108,7 +145,7 @@ def extract(text: str, label: str, feedback: str | None):
     return res
 
 
-def llm_verify(text: str, label: str, rows: list) -> VerifyResult:
+def llm_verify(client, text: str, label: str, rows: list, rate_limiter=None, api_key_id=None) -> VerifyResult:
     print(f"\n  [LLM Judge] Calling {VERIFIER_MODEL} to evaluate {len(rows)} row(s)...")
     base_prompt = (PROMPT_DIR / f"{label}.txt").read_text(encoding="utf-8")
     system = (
@@ -128,7 +165,7 @@ def llm_verify(text: str, label: str, rows: list) -> VerifyResult:
     rows_with_indices = [{"row_index": i, **r.model_dump()} for i, r in enumerate(rows)]
     rows_json = json.dumps(rows_with_indices, indent=2)
     user = f"PAPER:\n\n{text}\n\nEXTRACTED ROWS TO EVALUATE:\n{rows_json}"
-    res = call_gemini(VERIFIER_MODEL, system, user, VerifyResult, 4000)
+    res = call_gemini(client, VERIFIER_MODEL, system, user, VerifyResult, 4000, rate_limiter=rate_limiter, api_key_id=api_key_id)
     print(f"  [LLM Judge Output]:")
     for v in res.verdicts:
         status = "[PASSED]" if v.supported else f"[REJECTED] {v.issue}"
@@ -140,17 +177,39 @@ def llm_verify(text: str, label: str, rows: list) -> VerifyResult:
     return res
 
 
-def process(pdf: Path, label: str, text: str, pages_norm: list[str]):
+def process(client, pdf: Path, label: str, text: str, pages_norm: list[str], rate_limiter=None, api_key_id=None):
     feedback, attempts_log = None, []
+    accepted_this_attempt = []
 
     for attempt in range(1, MAX_RETRIES + 1):
         print(f"\n  ==================================================")
         print(f"  [{pdf.name}] Starting Attempt {attempt}/{MAX_RETRIES} for '{label}'")
         print(f"  ==================================================")
-        result = extract(text, label, feedback)
+        try:
+            result = extract(client, text, label, feedback, rate_limiter=rate_limiter, api_key_id=api_key_id)
+        except Exception as e:
+            print(f"\n  [!] Extraction attempt {attempt} failed: {e}")
+            attempts_log.append({
+                "attempt": attempt,
+                "rows": [],
+                "issues": [f"Extraction failed: {e}"],
+                "accepted_count": 0,
+            })
+            feedback = "Your previous extraction was truncated or invalid. Please provide a concise, strictly valid JSON response."
+            continue
 
         # Call LLM-as-a-judge to evaluate whether extracted values are correct
-        v = llm_verify(text, label, result.rows)
+        try:
+            v = llm_verify(client, text, label, result.rows, rate_limiter=rate_limiter, api_key_id=api_key_id)
+        except Exception as e:
+            print(f"\n  [!] LLM verification attempt {attempt} failed: {e}")
+            attempts_log.append({
+                "attempt": attempt,
+                "rows": [r.model_dump() for r in result.rows],
+                "issues": [f"Verifier failed: {e}"],
+                "accepted_count": 0,
+            })
+            continue
 
         verified_issues = []
         accepted_this_attempt = []
@@ -194,4 +253,3 @@ def process(pdf: Path, label: str, text: str, pages_norm: list[str]):
 
     print(f"\n  [!] All {MAX_RETRIES} attempts exhausted for '{label}'. Marked for manual review.")
     return None, MAX_RETRIES, attempts_log
-

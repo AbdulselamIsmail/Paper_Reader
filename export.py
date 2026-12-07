@@ -32,7 +32,45 @@ def already_done() -> set:
             if line:
                 d = json.loads(line)
                 done.add((d["paper"], d["type"]))
+    # Also check log files for completed extractions that yielded 0 rows
+    from config import LOG_DIR, PDF_DIR
+    if LOG_DIR.exists():
+        for log_file in LOG_DIR.glob("*__*.json"):
+            parts = log_file.stem.rsplit("__", 1)
+            if len(parts) == 2:
+                stem, label = parts
+                try:
+                    data = json.loads(log_file.read_text(encoding="utf-8"))
+                    attempts = data.get("attempts", [])
+                    if attempts and any("rows" in att for att in attempts):
+                        for pdf in PDF_DIR.glob(f"{stem}.pdf"):
+                            done.add((pdf.name, label))
+                except Exception:
+                    pass
     return done
+
+
+def review_done() -> set:
+    done = set()
+    if REVIEW_FILE.exists():
+        for line in REVIEW_FILE.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line:
+                d = json.loads(line)
+                paper = d.get("paper")
+                label = d.get("type")
+                if paper and label:
+                    done.add((paper, label))
+    return done
+
+
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+
+
+def _clean_for_excel(val):
+    if isinstance(val, str):
+        return ILLEGAL_CHARACTERS_RE.sub("", val)
+    return val
 
 
 def export():
@@ -43,15 +81,30 @@ def export():
     if df.empty or "type" not in df.columns:
         print("results.jsonl does not contain valid extraction data yet.")
         return
-    with pd.ExcelWriter(OUT_DIR / "slr_table.xlsx") as xw:
-        for t in ("attack", "defense"):
-            sub = df[df["type"] == t]
-            sub.to_excel(xw, sheet_name=t, index=False)
-            # Markdown version without the long quote columns
-            slim = sub[[c for c in sub.columns if not c.endswith("_quote")]]
-            (OUT_DIR / f"{t}_table.md").write_text(slim.to_markdown(index=False), encoding="utf-8")
-        if REVIEW_FILE.exists() and REVIEW_FILE.stat().st_size > 0:
-            review_df = pd.read_json(REVIEW_FILE, lines=True)
-            if not review_df.empty:
-                review_df.to_excel(xw, sheet_name="needs_review", index=False)
-    print(f"Exported to {OUT_DIR}/slr_table.xlsx and *_table.md")
+
+    # Always generate Markdown tables first
+    for t in ("attack", "defense"):
+        sub = df[df["type"] == t]
+        slim = sub[[c for c in sub.columns if not c.endswith("_quote")]]
+        (OUT_DIR / f"{t}_table.md").write_text(slim.to_markdown(index=False), encoding="utf-8")
+    print(f"Exported Markdown tables: {OUT_DIR}/attack_table.md, {OUT_DIR}/defense_table.md")
+
+    # Sanitize control characters (e.g. \x17) extracted from PDFs before writing to Excel
+    clean_df = df.map(_clean_for_excel)
+
+    try:
+        with pd.ExcelWriter(OUT_DIR / "slr_table.xlsx") as xw:
+            for t in ("attack", "defense"):
+                sub = clean_df[clean_df["type"] == t]
+                sub.to_excel(xw, sheet_name=t, index=False)
+            if REVIEW_FILE.exists() and REVIEW_FILE.stat().st_size > 0:
+                review_df = pd.read_json(REVIEW_FILE, lines=True)
+                if not review_df.empty:
+                    clean_review = review_df.map(_clean_for_excel)
+                    clean_review.to_excel(xw, sheet_name="needs_review", index=False)
+        print(f"Exported Excel spreadsheet: {OUT_DIR}/slr_table.xlsx")
+    except PermissionError:
+        print(
+            f"\n[Warning] Could not update '{OUT_DIR / 'slr_table.xlsx'}' because it is currently open in Excel.\n"
+            f"Please close the file in Excel, then run: python -c \"from export import export; export()\""
+        )
